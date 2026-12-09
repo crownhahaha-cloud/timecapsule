@@ -4,9 +4,19 @@
 CREATE TABLE IF NOT EXISTS users (
     id            SERIAL PRIMARY KEY,
     email         VARCHAR(255) NOT NULL UNIQUE,
-    password_hash VARCHAR(255) NOT NULL,
+    -- Users created through Amazon Cognito have no local password.
+    -- The column stays for accounts created before Cognito was added.
+    password_hash VARCHAR(255),
+    cognito_sub   VARCHAR(255),
     created_at    TIMESTAMP NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
 );
+
+-- Migration for databases created before Cognito was added (safe to run again).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS cognito_sub VARCHAR(255);
+ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+
+-- One local row per Cognito user; PostgreSQL allows many NULLs in a unique index.
+CREATE UNIQUE INDEX IF NOT EXISTS users_cognito_sub_idx ON users (cognito_sub);
 
 CREATE TABLE IF NOT EXISTS capsules (
     id              SERIAL PRIMARY KEY,

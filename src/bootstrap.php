@@ -28,6 +28,7 @@ date_default_timezone_set('UTC');
 require __DIR__ . '/helpers.php';
 require __DIR__ . '/db.php';
 require __DIR__ . '/csrf.php';
+require __DIR__ . '/cognito.php';
 require __DIR__ . '/auth.php';
 require __DIR__ . '/storage.php';
 require __DIR__ . '/mailer.php';
@@ -48,8 +49,11 @@ function start_session(): void
     session_save_path(ROOT_DIR . '/storage/sessions');
     session_name('timecapsule_session');
     session_set_cookie_params([
+        'path' => '/',
         'httponly' => true,
         'samesite' => 'Lax',
+        // Behind CloudFront the app sees HTTP, but the browser uses HTTPS.
+        'secure' => str_starts_with((string) config('APP_URL', ''), 'https://'),
     ]);
     session_start();
 }

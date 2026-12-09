@@ -2,9 +2,9 @@
 
 This is the TimeCapsule app written in plain PHP (8.2+) without a framework, in a procedural
 ("functional") style: the code is plain functions in a few files, with no classes of our own.
-It uses PDO for PostgreSQL and plain PHP templates. The only PHP library is
-[vlucas/phpdotenv](https://github.com/vlucas/phpdotenv), which reads the `.env` file; it is
-installed with [Composer](https://getcomposer.org). In the browser, the date and time picker is
+It uses PDO for PostgreSQL and plain PHP templates. The Composer packages are
+[vlucas/phpdotenv](https://github.com/vlucas/phpdotenv), which reads the `.env` file, and
+[aws-sdk-php](https://github.com/aws/aws-sdk-php), which stores attachments in S3. In the browser, the date and time picker is
 [flatpickr](https://flatpickr.js.org) (MIT license), vendored in `public/vendor/flatpickr`. The [root README](../README.md) explains
 what the app does. [`../open_capsules_php_oop`](../open_capsules_php_oop) is the same app written with classes.
 
@@ -17,14 +17,15 @@ src/bootstrap.php                loads Composer + .env, sets UTC, error handler,
 src/db.php                       PDO connection
 src/helpers.php                  config(), e(), view(), redirect(), flash(), time_tag(), countdown()
 src/csrf.php                     CSRF token for all forms
-src/auth.php                     current user, login/logout, AUTH_ENABLED switch
-src/storage.php                  save / delete / stream uploaded files (local disk)
+src/cognito.php                  Amazon Cognito: authorize URL, PKCE, token exchange, ID token check
+src/auth.php                     current user, session login/logout, AUTH_ENABLED switch
+src/storage.php                  save / delete / stream uploaded files (S3)
 src/mailer.php                   simulated e-mail -> notifications table
 src/capsules.php                 capsule queries, open_due_capsules(), access rules, validation
 src/controllers/                 one file per page group
 views/                           HTML templates (layout.php + one file per page)
 bin/init-db.php                  creates the tables from database/schema.sql
-storage/uploads/                 uploaded files
+storage/uploads/                 local scratch; attachments themselves are stored in S3
 storage/sessions/                PHP session files
 deploy/nginx.conf                sample nginx site for an Ubuntu server
 composer.json / composer.lock    Composer packages (vendor/ is not in git)
@@ -60,15 +61,18 @@ Windows: see [Setting up a Windows computer](../README.md#setting-up-a-windows-c
    ```
 
 2. Open `.env` and enter your database: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`.
+   To sign in with Cognito, also fill in the `COGNITO_*` values (see
+   [Sign in with Amazon Cognito](#sign-in-with-amazon-cognito)); for guest mode without login
+   set `AUTH_ENABLED=false`.
 
-3. Create the tables and start the app:
+3. Create the tables and start the app (`public/index.php` must be passed as the router):
 
    ```bash
    php bin/init-db.php
-   php -S localhost:8080 -t public
+   php -S localhost:8080 -t public public/index.php
    ```
 
-4. Open http://localhost:8080 and create an account.
+4. Open http://localhost:8080 and sign in or create an account.
 
 The built-in server (`php -S`) is for development only. On a real server, use nginx + PHP-FPM
 (see below).
@@ -113,8 +117,8 @@ $env:APP_HOST_PORT="9080"; $env:DB_HOST_PORT="5433"; docker compose up -d     # 
 
 In PowerShell these variables stay set until you close the window.
 
-Uploaded files are stored in the `uploads` volume, mounted at `/var/www/html/storage/uploads`.
-Database data is stored in the `db-data` volume.
+Attachments are stored in the S3 bucket from `AWS_BUCKET`; on EC2 the instance role supplies
+the credentials. Database data is stored in the `db-data` volume.
 
 ## Configuration
 
@@ -128,16 +132,25 @@ set in `docker-compose.yml`. The code reads every setting with `config()` in
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_PORT` | `8080` | Documentation only. PHP does not listen on a port itself. |
-| `APP_URL` | `http://localhost:8080` | Public URL of the app |
+| `APP_URL` | `http://localhost:8080` | Public URL of the app. Must be HTTPS in production (Cognito callback) |
 | `APP_DEBUG` | `false` | `true` shows the error message on the 500 page |
 | `DB_HOST` | `localhost` | PostgreSQL host |
 | `DB_PORT` | `5432` | |
 | `DB_NAME` | `timecapsule` | |
 | `DB_USER` | `timecapsule` | |
 | `DB_PASSWORD` | `secret` | |
-| `UPLOAD_DIR` | `storage/uploads` | Upload folder. A relative path starts at the project root. |
+| `AWS_REGION` | `eu-central-1` | Region of the S3 bucket |
+| `AWS_BUCKET` | — | S3 bucket for attachments. On EC2 the instance role supplies credentials |
 | `MAX_UPLOAD_MB` | `5` | Maximum attachment size, in MB |
 | `MAIL_DELAY_SECONDS` | `3` | How long the simulated "send e-mail" step takes |
+| `COGNITO_REGION` | `AWS_REGION` | Region of the User Pool (not the CloudFront distribution) |
+| `COGNITO_USER_POOL_ID` | — | e.g. `eu-central-1_AbCdEf123` |
+| `COGNITO_CLIENT_ID` | — | App client ID |
+| `COGNITO_CLIENT_SECRET` | — | Client secret, only for a confidential app client. Stays on the server |
+| `COGNITO_DOMAIN` | — | `https://<prefix>.auth.<region>.amazoncognito.com` |
+| `COGNITO_REDIRECT_URI` | `APP_URL/login/callback` | Must match an allowed callback URL exactly |
+| `COGNITO_LOGOUT_URI` | — | Optional; only after registering it under allowed sign-out URLs |
+| `COGNITO_SCOPES` | `openid email` | Scopes requested from Cognito |
 | `AUTH_ENABLED` | `true` | `false`: no login, everybody is the built-in **Guest** user |
 
 PHP's own upload limits must be a bit larger than `MAX_UPLOAD_MB`, so that the app can show its
@@ -187,6 +200,56 @@ Or run this SQL in any database client:
 UPDATE capsules SET open_at = NOW() - interval '1 minute';
 ```
 
+## Sign in with Amazon Cognito
+
+With `AUTH_ENABLED=true`, the app uses the **Cognito Hosted UI** and the OAuth 2.0
+**authorization code** flow with PKCE:
+
+1. `GET /login` stores a random `state`, a PKCE verifier and a `nonce` in the session, then
+   redirects the browser to `https://<COGNITO_DOMAIN>/oauth2/authorize`.
+2. The user registers or signs in on the Cognito page — with email/password or Google. Cognito
+   verifies the email; the app never sees the password.
+3. Cognito redirects to `COGNITO_REDIRECT_URI` (`/login/callback`) with a one-time code.
+4. The app checks `state`, exchanges the code at `/oauth2/token` together with the PKCE
+   verifier, verifies the RS256 signature of the ID token against the pool's JWKS, and checks
+   `iss`, `aud`, `token_use`, `exp` and `nonce`.
+5. The local `users` row is found or created by the Cognito `sub` (the email is kept in sync),
+   and only its id is stored in `$_SESSION['user_id']`. Tokens are not stored.
+
+`AUTH_ENABLED=false` keeps the old guest mode: no login, everybody is user id 1.
+
+### Cognito setup
+
+1. Create a User Pool in the chosen region with **Email** as the sign-in identifier,
+   self-registration enabled and email verification.
+2. Create an app client with the **Authorization code grant** and the `openid` + `email`
+   scopes. If it has a client secret (the console generates one for "traditional web
+   applications"), copy the secret to `COGNITO_CLIENT_SECRET`; a public client works too and
+   needs no secret.
+3. Add the callback URL(s):
+   - `https://<public-app-url>/login/callback`
+   - `http://localhost:8080/login/callback` for local development
+4. Add a Cognito domain (`https://<prefix>.auth.<region>.amazoncognito.com`) and put it in
+   `COGNITO_DOMAIN`.
+5. Optional: add Google under **Federated identity provider sign-in** and enable it in the app
+   client. Google's authorized redirect URI is
+   `https://<COGNITO_DOMAIN>/oauth2/idpresponse`.
+6. Optional: register a sign-out URL (`https://<public-app-url>/`) and set
+   `COGNITO_LOGOUT_URI`. Without it, `POST /logout` clears the local session and the next
+   `/login` sends `prompt=login`, so Cognito asks for the password again.
+
+Cognito requires HTTPS for callback URLs, except `http://localhost`. If the app server is
+reachable only over HTTP, put CloudFront in front of it (viewer protocol HTTPS, caching
+disabled, cookies and POST forwarded) and use the CloudFront domain in `APP_URL` and in the
+callback URL.
+
+### First sign-in and old accounts
+
+The first successful Cognito sign-in inserts a row into `users` with `password_hash = NULL` and
+the Cognito `sub`. An account created before Cognito with the same **verified** email is linked
+to the Cognito user automatically. Old local passwords are no longer used; users continue with
+the Cognito password or Google.
+
 ## Deploying to an Ubuntu server
 
 These steps are for Ubuntu 24.04. They put nginx, PHP-FPM and PostgreSQL on one server.
@@ -220,7 +283,7 @@ cp -r /tmp/timecapsule-src/open_capsules_php_functional/. /var/www/timecapsule/
 cd /var/www/timecapsule
 composer install --no-dev --optimize-autoloader
 cp .env.example .env
-nano .env                    # set DB_PASSWORD, APP_URL, ...
+nano .env                    # set DB_PASSWORD, APP_URL, AWS_BUCKET, COGNITO_*, ...
 php bin/init-db.php
 ```
 

@@ -34,14 +34,14 @@ $routes = [
 ];
 
 // Login pages exist only when authentication is on (otherwise they return 404).
+// The actual password/Google forms are hosted by Amazon Cognito.
 if (auth_enabled()) {
     array_push(
         $routes,
-        ['GET',  '#^/login$#',    'auth_login_form'],
-        ['POST', '#^/login$#',    'auth_login'],
-        ['GET',  '#^/register$#', 'auth_register_form'],
-        ['POST', '#^/register$#', 'auth_register'],
-        ['POST', '#^/logout$#',   'auth_logout'],
+        ['GET',  '#^/login$#',          'auth_login_form'],
+        ['GET',  '#^/login/callback$#', 'auth_callback'],
+        ['GET',  '#^/register$#',       'auth_register_form'],
+        ['POST', '#^/logout$#',         'auth_logout'],
     );
 }
 

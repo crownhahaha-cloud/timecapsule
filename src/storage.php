@@ -1,58 +1,69 @@
-
 <?php
+// Uploaded files live in an S3 bucket. The client is created lazily, so pages
+// that do not touch files still work when AWS_* is not configured (e.g. locally).
 
 use Aws\S3\S3Client;
 
-// S3 client
-$s3 = new S3Client([
-    'region' => config('AWS_REGION'),
-]);
+function s3_client(): S3Client
+{
+    static $client = null;
 
-$bucket = config('AWS_BUCKET');
+    if ($client === null) {
+        $client = new S3Client([
+            'version' => 'latest',
+            'region' => (string) config('AWS_REGION', 'eu-central-1'),
+        ]);
+    }
 
-// Save uploaded file to S3
+    return $client;
+}
+
+function s3_bucket(): string
+{
+    $bucket = (string) config('AWS_BUCKET');
+    if ($bucket === '') {
+        abort(500, 'File storage is not configured. Set AWS_BUCKET.');
+    }
+    return $bucket;
+}
+
+// Save an uploaded file to S3 and return the stored name.
 function storage_save(array $uploadedFile, string $extension): string
 {
-    global $s3, $bucket;
-
     $storedName = bin2hex(random_bytes(16)) . '.' . $extension;
 
-    $s3->putObject([
-        'Bucket' => $bucket,
+    s3_client()->putObject([
+        'Bucket' => s3_bucket(),
         'Key' => 'uploads/' . $storedName,
         'SourceFile' => $uploadedFile['tmp_name'],
-        'ContentType' => mime_content_type($uploadedFile['tmp_name']),
+        'ContentType' => mime_content_type($uploadedFile['tmp_name']) ?: 'application/octet-stream',
     ]);
 
     return $storedName;
 }
 
-// Delete file from S3
+// Delete a file from S3.
 function storage_delete(?string $storedName): void
 {
     if ($storedName === null || $storedName === '') {
         return;
     }
 
-    global $s3, $bucket;
-
-    $s3->deleteObject([
-        'Bucket' => $bucket,
+    s3_client()->deleteObject([
+        'Bucket' => s3_bucket(),
         'Key' => 'uploads/' . basename($storedName),
     ]);
 }
 
-// Redirect browser to a presigned S3 URL
+// Redirect the browser to a short-lived presigned S3 URL.
 function storage_stream(
     string $storedName,
     string $mime,
     string $downloadName,
     string $disposition
 ): void {
-    global $s3, $bucket;
-
-    $command = $s3->getCommand('GetObject', [
-        'Bucket' => $bucket,
+    $command = s3_client()->getCommand('GetObject', [
+        'Bucket' => s3_bucket(),
         'Key' => 'uploads/' . basename($storedName),
         'ResponseContentType' => $mime,
         'ResponseContentDisposition' => sprintf(
@@ -63,10 +74,7 @@ function storage_stream(
         ),
     ]);
 
-    $request = $s3->createPresignedRequest(
-        $command,
-        '+5 minutes'
-    );
+    $request = s3_client()->createPresignedRequest($command, '+5 minutes');
 
     header('Location: ' . (string) $request->getUri(), true, 302);
     exit();

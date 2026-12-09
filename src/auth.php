@@ -1,7 +1,8 @@
 <?php
 // Who is using the app?
 //
-// AUTH_ENABLED=true  -> users register and log in; the user id is kept in the session.
+// AUTH_ENABLED=true  -> users sign in through Amazon Cognito (see src/cognito.php);
+//                       only the local user id is kept in the session.
 // AUTH_ENABLED=false -> no login at all; everybody is the built-in guest user (id 1).
 
 const GUEST_USER_ID = 1;
@@ -42,36 +43,26 @@ function require_guest(): void
     }
 }
 
+// Called after Cognito has verified the user.
 function login_user(int $userId): void
 {
     // A new session id after login prevents "session fixation" attacks.
     session_regenerate_id(true);
     $_SESSION['user_id'] = $userId;
+    unset($_SESSION['cognito_oauth'], $_SESSION['force_login']);
 }
 
 function logout_user(): void
 {
-    unset($_SESSION['user_id']);
+    unset($_SESSION['user_id'], $_SESSION['cognito_oauth']);
     session_regenerate_id(true);
 }
 
 function find_user_by_id(int $id): ?array
 {
-    $user = db_query('SELECT id, email, password_hash FROM users WHERE id = ?', [$id])->fetch();
+    $user = db_query(
+        'SELECT id, email, password_hash, cognito_sub FROM users WHERE id = ?',
+        [$id]
+    )->fetch();
     return $user ?: null;
-}
-
-function find_user_by_email(string $email): ?array
-{
-    $user = db_query('SELECT id, email, password_hash FROM users WHERE email = ?', [$email])->fetch();
-    return $user ?: null;
-}
-
-function create_user(string $email, string $password): int
-{
-    // password_hash() uses bcrypt and adds a random salt.
-    return (int) db_query(
-        'INSERT INTO users (email, password_hash) VALUES (?, ?) RETURNING id',
-        [$email, password_hash($password, PASSWORD_BCRYPT)]
-    )->fetchColumn();
 }
