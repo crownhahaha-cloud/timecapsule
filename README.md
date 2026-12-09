@@ -150,7 +150,7 @@ set in `docker-compose.yml`. The code reads every setting with `config()` in
 | `COGNITO_DOMAIN` | — | `https://<prefix>.auth.<region>.amazoncognito.com` |
 | `COGNITO_REDIRECT_URI` | `APP_URL/login/callback` | Must match an allowed callback URL exactly |
 | `COGNITO_LOGOUT_URI` | — | Optional; only after registering it under allowed sign-out URLs |
-| `COGNITO_SCOPES` | `openid email` | Scopes requested from Cognito |
+| `COGNITO_SCOPES` | `"openid email"` | Scopes requested from Cognito (quote values with spaces) |
 | `AUTH_ENABLED` | `true` | `false`: no login, everybody is the built-in **Guest** user |
 
 PHP's own upload limits must be a bit larger than `MAX_UPLOAD_MB`, so that the app can show its
