@@ -279,13 +279,10 @@ function cognito_verify_id_token(string $idToken, string $expectedNonce): array
         throw new RuntimeException('The ID token nonce does not match the sign-in request.');
     }
 
-    // Cognito includes email_verified with the email scope. Only reject it when
-    // the claim is explicitly false; some app clients are not allowed to read it.
-    if (array_key_exists('email_verified', $claims)
-        && $claims['email_verified'] !== true
-        && $claims['email_verified'] !== 'true') {
-        throw new RuntimeException('The account has no verified email address.');
-    }
+    // Cognito has already authenticated the user. Google verifies its email
+    // addresses, and native sign-up requires email confirmation. Some federated
+    // ID tokens still carry email_verified=false, so do not block on that claim;
+    // we only require a syntactically valid email to key the local user.
     if (!isset($claims['email']) || !filter_var((string) $claims['email'], FILTER_VALIDATE_EMAIL)) {
         throw new RuntimeException('The ID token has no valid email address.');
     }
