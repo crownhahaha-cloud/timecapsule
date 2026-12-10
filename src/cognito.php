@@ -127,12 +127,31 @@ function cognito_authorize_url(bool $forceLogin = false): string
     $verifier = cognito_base64url_encode(random_bytes(64));
     $nonce = cognito_base64url_encode(random_bytes(32));
 
-    $_SESSION['cognito_oauth'] = [
+    // Keep every pending attempt, keyed by state. If /login runs twice (two tabs,
+    // a browser retry, or a redirect loop), an older callback can still find its
+    // own verifier instead of failing with a state mismatch.
+    if (!isset($_SESSION['cognito_oauth']) || !is_array($_SESSION['cognito_oauth'])) {
+        $_SESSION['cognito_oauth'] = [];
+    }
+    // Sessions created by the previous version stored one entry directly.
+    if (isset($_SESSION['cognito_oauth']['state'])) {
+        $_SESSION['cognito_oauth'] = [];
+    }
+    foreach ($_SESSION['cognito_oauth'] as $key => $entry) {
+        if (!is_array($entry) || time() - (int) ($entry['created_at'] ?? 0) > 600) {
+            unset($_SESSION['cognito_oauth'][$key]);
+        }
+    }
+    $_SESSION['cognito_oauth'][$state] = [
         'state' => $state,
         'verifier' => $verifier,
         'nonce' => $nonce,
         'created_at' => time(),
     ];
+
+    if (config_bool('APP_DEBUG')) {
+        error_log('Cognito authorize: sid=' . session_id() . ' state=' . $state);
+    }
 
     $params = [
         'client_id' => cognito_client_id(),
@@ -153,10 +172,10 @@ function cognito_authorize_url(bool $forceLogin = false): string
 
 // ---------- step 2: exchange the code and verify the ID token ----------
 
-function cognito_exchange_code(string $code): array
+function cognito_exchange_code(string $code, string $state): array
 {
-    $oauth = $_SESSION['cognito_oauth'] ?? null;
-    unset($_SESSION['cognito_oauth']);
+    $oauth = $_SESSION['cognito_oauth'][$state] ?? null;
+    unset($_SESSION['cognito_oauth'][$state]);
 
     if (!is_array($oauth) || !isset($oauth['verifier'], $oauth['nonce'], $oauth['created_at'])) {
         throw new RuntimeException('The sign-in request has no PKCE verifier in the session.');

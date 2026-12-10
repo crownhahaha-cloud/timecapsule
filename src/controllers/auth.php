@@ -33,13 +33,25 @@ function auth_callback(): void
 {
     require_guest();
 
-    $oauth = $_SESSION['cognito_oauth'] ?? null;
     $state = $_GET['state'] ?? null;
     $code = $_GET['code'] ?? null;
+    $pending = $_SESSION['cognito_oauth'] ?? [];
+    $oauth = is_string($state) && isset($pending[$state]) && is_array($pending[$state])
+        ? $pending[$state]
+        : null;
+
+    if (config_bool('APP_DEBUG')) {
+        error_log(sprintf(
+            'Cognito callback: sid=%s cookie=%s incoming_state=%s pending=%s',
+            session_id(),
+            isset($_COOKIE['timecapsule_session']) ? 'yes' : 'no',
+            is_string($state) ? $state : '-',
+            is_array($pending) && $pending !== [] ? implode(',', array_keys($pending)) : 'none'
+        ));
+    }
 
     if (!is_array($oauth) || !is_string($state) || !hash_equals((string) ($oauth['state'] ?? ''), $state)) {
         error_log('Cognito callback rejected: state mismatch or missing session data.');
-        unset($_SESSION['cognito_oauth']);
         // Do not redirect back to /login: with an active Cognito session that
         // creates an endless redirect loop and hides the error.
         abort(400, 'Your sign-in session expired. Please start the sign-in again.');
@@ -54,7 +66,7 @@ function auth_callback(): void
     }
 
     try {
-        $claims = cognito_exchange_code($code);
+        $claims = cognito_exchange_code($code, $state);
         $user = cognito_sync_user($claims);
         login_user((int) $user['id']);
     } catch (Throwable $e) {
