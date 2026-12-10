@@ -71,6 +71,7 @@ function abort(int $code, ?string $text = null, ?string $details = null): never
     }
 
     $pages = [
+        400 => ['Sign-in failed', 'Please start the sign-in again.'],
         403 => ['Access denied', 'This capsule is still sealed.'],
         404 => ['Page not found', 'The page or capsule does not exist.'],
         500 => ['Something went wrong', 'Please try again later.'],

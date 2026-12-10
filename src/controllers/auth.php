@@ -38,15 +38,19 @@ function auth_callback(): void
     $code = $_GET['code'] ?? null;
 
     if (!is_array($oauth) || !is_string($state) || !hash_equals((string) ($oauth['state'] ?? ''), $state)) {
+        error_log('Cognito callback rejected: state mismatch or missing session data.');
         unset($_SESSION['cognito_oauth']);
-        flash('error', 'Your sign-in session expired. Please try again.');
-        redirect('/login');
+        // Do not redirect back to /login: with an active Cognito session that
+        // creates an endless redirect loop and hides the error.
+        abort(400, 'Your sign-in session expired. Please start the sign-in again.');
     }
 
     if (isset($_GET['error']) || !is_string($code) || $code === '') {
+        $error = is_string($_GET['error'] ?? null) ? $_GET['error'] : 'missing_code';
+        $description = is_string($_GET['error_description'] ?? null) ? $_GET['error_description'] : '';
+        error_log('Cognito callback error: ' . $error . ' ' . $description);
         unset($_SESSION['cognito_oauth']);
-        flash('error', 'Sign-in was not completed. Please try again.');
-        redirect('/login');
+        abort(400, 'Cognito did not complete the sign-in: ' . $error . ($description !== '' ? ' — ' . $description : ''));
     }
 
     try {
@@ -56,16 +60,9 @@ function auth_callback(): void
     } catch (Throwable $e) {
         error_log('Cognito sign-in failed: ' . $e->getMessage());
         unset($_SESSION['cognito_oauth']);
-
-        // The two configuration mistakes that are easy to make in Cognito.
-        $message = 'Could not sign you in. Please try again.';
-        if (str_contains($e->getMessage(), 'invalid_client_secret')) {
-            $message = 'Sign-in is misconfigured: set COGNITO_CLIENT_SECRET to the app client secret.';
-        } elseif (str_contains($e->getMessage(), 'invalid_scope')) {
-            $message = 'Sign-in is misconfigured: enable the openid and email scopes for the app client.';
-        }
-        flash('error', $message);
-        redirect('/login');
+        // Show the reason instead of redirecting into a loop. The technical
+        // message is visible only with APP_DEBUG=true.
+        abort(500, 'Could not sign you in. Please try again.', config_bool('APP_DEBUG') ? $e->getMessage() : null);
     }
 
     flash('success', 'Welcome! You are signed in.');
